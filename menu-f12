@@ -1,0 +1,502 @@
+#!/usr/bin/python3 -I
+"""Menú de accesos rápidos para la tecla f12 (la del lanzador de HP).
+
+  menu-f12               abre el menú; si ya está abierto, lo cierra
+  menu-f12 --configurar  ventana para elegir los accesos, el lugar y el aspecto
+
+Se elige con el mouse, con el número de posición o con las flechas y Enter.
+Escape, otro f12 o tocar afuera lo cierran. Dos toques rápidos de f12 abren la
+Vista general de KDE. El clic derecho abre la configuración.
+Fondo oscuro transparente; el degradé y el recuadro siguen el color de acento.
+"""
+
+import ctypes
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CANAL = Path(os.environ["XDG_RUNTIME_DIR"]) / "menu-f12.sock"
+CONFIG = Path.home() / ".config/menu-f12.json"
+DOBLE_TOQUE = 0.5  # segundos entre un toque y el otro
+CONFIGURAR = sys.argv[1:] == ["--configurar"]
+
+
+def segundo_toque() -> bool:
+    """Si el menú ya está abierto, conectarse lo cierra; si fue rápido, abre la Vista general."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(str(CANAL))
+    except OSError:
+        return False
+    if time.time() - CANAL.stat().st_mtime < DOBLE_TOQUE:
+        subprocess.run([
+            "busctl", "--user", "call", "org.kde.kglobalaccel", "/component/kwin",
+            "org.kde.kglobalaccel.Component", "invokeShortcut", "s", "Overview"], check=False)
+    return True
+
+
+# Antes de cargar PySide, que tarda: así el segundo toque responde enseguida.
+if not CONFIGURAR:
+    if segundo_toque():
+        sys.exit()
+    CANAL.unlink(missing_ok=True)
+    servidor = socket.socket(socket.AF_UNIX)
+    servidor.bind(str(CANAL))
+    servidor.listen()
+
+from PySide6.QtCore import QObject, QProcess, QSize, QSocketNotifier, Qt, Slot  # noqa: E402
+from PySide6.QtGui import QBitmap, QColor, QIcon, QPainter, QPixmap, QRegion, QWindow  # noqa: E402
+from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QFormLayout, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSlider, QTabWidget,
+    QVBoxLayout, QWidget,
+)
+from shiboken6 import getCppPointer  # noqa: E402
+
+# De https://github.com/agusgit-86/tapa-despierta; solo se ofrece si está instalado
+TAPA = str(Path.home() / ".local/bin/tapa-despierta")
+# Con loadData (el QML adentro de este archivo) PySide se cuelga; desde un archivo no.
+QML = Path.home() / ".local/share/menu-f12/menu.qml"
+
+# Lo que no es un programa instalado. En CONFIG se guarda solo el id.
+FUNCIONES = {
+    f["id"]: f for f in [
+        {"id": "apagar", "nombre": "Menú de apagado", "icono": "system-shutdown", "comando": [
+            "busctl", "--user", "call", "org.kde.LogoutPrompt", "/LogoutPrompt",
+            "org.kde.LogoutPrompt", "promptAll"]},
+        {"id": "tapa", "nombre": "Tapa despierta (prender o apagar)",
+         "icono": "system-suspend-uninhibited", "comando": ["sh", "-c", """
+            case $("$0" toggle) in
+                on) i=system-suspend-inhibited m='Activada: al cerrar la tapa no se suspende.' ;;
+                *) i=system-suspend-uninhibited m='Apagada: al cerrar la tapa se suspende.' ;;
+            esac
+            notify-send -a 'Tapa despierta' -i "$i" 'Tapa despierta' "$m" """, TAPA]},
+        {"id": "bloquear", "nombre": "Bloquear la pantalla", "icono": "system-lock-screen",
+         "comando": ["loginctl", "lock-session"]},
+        {"id": "suspender", "nombre": "Suspender", "icono": "system-suspend",
+         "comando": ["systemctl", "suspend"]},
+        {"id": "whatsapp", "nombre": "WhatsApp Web", "icono": "whatsapp",
+         "comando": ["xdg-open", "https://web.whatsapp.com"]},
+    ]
+}
+
+
+def programa(id_: str, nombre: str, icono: str) -> dict:
+    return {"id": id_, "nombre": nombre, "icono": icono, "comando": ["kstart", "--application", id_]}
+
+
+INICIALES = [
+    programa("org.kde.dolphin", "Dolphin", "system-file-manager"),
+    programa("org.kde.konsole", "Konsole", "utilities-terminal"),
+    programa("systemsettings", "Preferencias del sistema", "preferences-system"),
+    FUNCIONES["bloquear"],
+    FUNCIONES["apagar"],
+]
+
+
+# Las palabras de la izquierda son las que busca menu.qml.
+LUGARES = {
+    "abajo": "Abajo, al centro",
+    "abajo izquierda": "Abajo, a la izquierda",
+    "abajo derecha": "Abajo, a la derecha",
+    "arriba": "Arriba, al centro",
+    "arriba izquierda": "Arriba, a la izquierda",
+    "arriba derecha": "Arriba, a la derecha",
+    "centro": "En el centro de la pantalla",
+    "izquierda": "En el costado izquierdo",
+    "derecha": "En el costado derecho",
+}
+
+
+ASPECTO = {  # medidas en píxeles; fuerza (de la sombra), opacidad y degradé en %
+    "icono": 22, "separacion": 12, "margen": 8, "recuadro": 4, "radio": 5, "borde": 0,
+    "sombra": 0, "fuerza": 60,
+    "opacidad": 55, "degrade": 30,  # el degradé es cuánto se tiñe la parte de abajo con el realce
+    "fondo": "#121721", "realce": "",  # sin realce propio se usa el color de acento
+    "vertical": False, "nombres": False, "numeros": False, "desenfoque": True,
+}
+# Los que se eligen con una barra deslizante: texto, mínimo, máximo y unidad
+MEDIDAS = {
+    "icono": ("Tamaño de los íconos", 16, 64, " px"),
+    "separacion": ("Espacio entre íconos", 4, 40, " px"),
+    "margen": ("Margen hacia adentro", 0, 32, " px"),
+    "recuadro": ("Aire del recuadro de selección", 0, 12, " px"),
+    "radio": ("Esquinas redondeadas", 0, 30, " px"),
+    "borde": ("Grosor del borde", 0, 6, " px"),
+    "sombra": ("Tamaño de la sombra", 0, 40, " px"),
+    "fuerza": ("Intensidad de la sombra", 0, 100, " %"),
+    "opacidad": ("Opacidad del fondo", 0, 100, " %"),
+    "degrade": ("Intensidad del degradé", 0, 100, " %"),
+}
+CASILLAS = {
+    "vertical": "Poner los íconos en vertical",
+    "nombres": "Mostrar los nombres",
+    "numeros": "Mostrar los números",
+    "desenfoque": "Desenfocar lo que hay detrás",
+}
+
+
+def leer_aspecto(saved: object) -> dict:
+    """Completa lo que falte y descarta lo que no sirva."""
+    aspecto = dict(ASPECTO)
+    for key, value in (saved.items() if isinstance(saved, dict) else ()):
+        if key not in ASPECTO or type(value) is not type(ASPECTO[key]):
+            continue
+        if key in MEDIDAS:
+            value = min(max(value, MEDIDAS[key][1]), MEDIDAS[key][2])
+        elif key in ("fondo", "realce") and not QColor(value).isValid() and value != ASPECTO[key]:
+            continue
+        aspecto[key] = value
+    return aspecto
+
+
+def leer() -> tuple[list[dict], str, dict]:
+    """Los accesos, el lugar en la pantalla y el aspecto."""
+    try:
+        saved = json.loads(CONFIG.read_text())
+        if isinstance(saved, list):  # formato anterior, sin lugar
+            saved = {"accesos": saved}
+        accesos = [FUNCIONES.get(a["id"]) or programa(a["id"], a["nombre"], a["icono"]) for a in saved["accesos"]]
+        lugar = saved.get("lugar")
+        return accesos or INICIALES, lugar if lugar in LUGARES else "abajo", leer_aspecto(saved.get("aspecto"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return INICIALES, "abajo", dict(ASPECTO)
+
+
+def guardar(accesos: list[dict], lugar: str, aspecto: dict) -> None:
+    CONFIG.parent.mkdir(exist_ok=True)
+    new = CONFIG.with_suffix(".nuevo")
+    new.write_text(json.dumps({
+        "lugar": lugar,
+        "aspecto": aspecto,
+        "accesos": [{k: a[k] for k in ("id", "nombre", "icono")} for a in accesos],
+    }, ensure_ascii=False, indent=2))
+    new.replace(CONFIG)
+
+
+def icono(acceso: dict) -> str:
+    """El de Tapa despierta muestra si está activa; el de WhatsApp no viene en todos los temas."""
+    if acceso["id"] == "whatsapp" and not QIcon.hasThemeIcon("whatsapp"):
+        return "applications-internet"
+    if acceso["id"] == "tapa":
+        try:
+            if subprocess.run([TAPA], capture_output=True, text=True).stdout.strip() == "on":
+                return "system-suspend-inhibited"
+        except OSError:
+            pass
+    return acceso["icono"]
+
+
+class Lanzador(QObject):
+    def __init__(self, accesos: list[dict]) -> None:
+        super().__init__()
+        self.accesos = accesos
+
+    @Slot(int)
+    def abrir(self, i: int) -> None:
+        command = self.accesos[i]["comando"]
+        QProcess.startDetached(command[0], command[1:])
+
+    @Slot()
+    def configurar(self) -> None:
+        QProcess.startDetached(str(Path.home() / ".local/bin/menu-f12"), ["--configurar"])
+
+
+class Configuracion(QWidget):
+    """Guarda en cada cambio y muestra la barra de verdad en la pantalla mientras está activa."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("Configurar el menú de f12")
+        self.setWindowIcon(QIcon.fromTheme("configure"))
+        self.resize(720, 560)
+        accesos, lugar, self.aspecto = leer()
+        self.engine, self.preview = abrir_barra(
+            accesos, self.lugar_muestra(lugar), self.aspecto, {"previa": True, "lanzador": None})
+
+        tabs = QTabWidget()
+        tabs.addTab(self.tab_accesos(accesos), QIcon.fromTheme("view-list-icons"), "Accesos")
+        tabs.addTab(self.tab_aspecto(lugar), QIcon.fromTheme("preferences-desktop-theme"), "Aspecto")
+        close = QPushButton(QIcon.fromTheme("dialog-close"), "Cerrar")
+        close.clicked.connect(self.close)
+        bottom = QHBoxLayout()
+        bottom.addWidget(QLabel("Los cambios se guardan solos y se ven en la barra al momento."), 1)
+        bottom.addWidget(close)
+        layout = QVBoxLayout(self)
+        layout.addWidget(tabs)
+        layout.addLayout(bottom)
+
+        # Al pasar a otra ventana (o tocar f12) la muestra se esconde, para no verla doble.
+        QApplication.instance().applicationStateChanged.connect(
+            lambda state: self.preview.setVisible(state == Qt.ApplicationState.ApplicationActive))
+
+    @staticmethod
+    def lugar_muestra(lugar: str) -> str:
+        return "arriba" if lugar == "centro" else lugar  # en el centro taparía esta ventana
+
+    def closeEvent(self, event) -> None:
+        event.accept()
+        QApplication.quit()  # la muestra sigue abierta y si no, el programa no terminaría
+
+    def tab_accesos(self, accesos: list[dict]) -> QWidget:
+        """Dos listas: lo que está en el menú y lo que se puede agregar."""
+        tab = QWidget()
+        self.menu, self.others = QListWidget(), QListWidget()
+        for lista in (self.menu, self.others):
+            lista.setIconSize(QSize(24, 24))
+        self.menu.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.search = QLineEdit(placeholderText="Buscar un programa o una función…", clearButtonEnabled=True)
+        self.add = QPushButton(QIcon.fromTheme("list-add"), "Agregar al menú")
+        self.remove = QPushButton(QIcon.fromTheme("list-remove"), "Quitar")
+        self.up = QPushButton(QIcon.fromTheme("go-up"), "Subir")
+        self.down = QPushButton(QIcon.fromTheme("go-down"), "Bajar")
+
+        order = QHBoxLayout()
+        for button in (self.up, self.down, self.remove):
+            order.addWidget(button)
+        grid = QGridLayout(tab)
+        grid.addWidget(QLabel("<b>En el menú</b>, por orden de número (se pueden arrastrar)"), 0, 0)
+        grid.addWidget(QLabel("<b>Para agregar</b>"), 0, 1)
+        grid.addWidget(self.menu, 1, 0, 2, 1)
+        grid.addWidget(self.search, 1, 1)
+        grid.addWidget(self.others, 2, 1)
+        grid.addLayout(order, 3, 0)
+        grid.addWidget(self.add, 3, 1)
+
+        for acceso in accesos:
+            self.menu.addItem(self.item(acceso))
+        used = {a["id"] for a in self.accesos()}
+        for acceso in [*FUNCIONES.values(), *self.instalados()]:
+            if acceso["id"] not in used and (acceso["id"] != "tapa" or os.path.exists(TAPA)):
+                self.others.addItem(self.item(acceso))
+
+        self.search.textChanged.connect(self.filter)
+        self.search.returnPressed.connect(self.on_add)
+        self.add.clicked.connect(self.on_add)
+        self.others.itemActivated.connect(self.on_add)
+        self.remove.clicked.connect(self.on_remove)
+        self.up.clicked.connect(lambda: self.move_item(-1))
+        self.down.clicked.connect(lambda: self.move_item(1))
+        self.menu.currentRowChanged.connect(self.refresh)
+        self.menu.model().rowsMoved.connect(self.changed)
+        self.menu.setCurrentRow(0)
+        self.others.setCurrentRow(0)
+        self.refresh()
+        return tab
+
+    def tab_aspecto(self, lugar: str) -> QWidget:
+        tab = QWidget()
+        form = QFormLayout(tab)
+        self.place = QComboBox()
+        for key, text in LUGARES.items():
+            self.place.addItem(text, key)
+        self.place.setCurrentIndex(self.place.findData(lugar))
+        self.place.activated.connect(self.changed)
+        form.addRow("Lugar en la pantalla", self.place)
+        self.note = QLabel("Mientras configurás se muestra arriba, para no tapar esta ventana.")
+        self.note.setVisible(lugar == "centro")
+        form.addRow("", self.note)
+
+        self.sliders, self.values, self.checks = {}, {}, {}
+        for key, (text, low, high, _) in MEDIDAS.items():
+            slider, value = QSlider(Qt.Orientation.Horizontal, minimum=low, maximum=high), QLabel()
+            value.setMinimumWidth(48)
+            slider.valueChanged.connect(lambda n, key=key: self.set_aspecto(key, n))
+            row = QHBoxLayout()
+            row.addWidget(slider)
+            row.addWidget(value)
+            form.addRow(text, row)
+            self.sliders[key], self.values[key] = slider, value
+
+        self.fondo, self.realce = QPushButton("Elegir…"), QPushButton("Elegir…")
+        self.fondo.clicked.connect(lambda: self.pick("fondo", self.aspecto["fondo"]))
+        self.realce.clicked.connect(lambda: self.pick("realce", self.color_realce()))
+        self.accent = QCheckBox("Usar el color de acento del sistema")
+        self.accent.clicked.connect(
+            lambda on: self.set_aspecto("realce", "" if on else self.color_realce()))
+        colors = QHBoxLayout()
+        colors.addWidget(self.accent)
+        colors.addWidget(self.realce)
+        form.addRow("Color del fondo", self.fondo)
+        form.addRow("Color de borde, recuadro y degradé", colors)
+
+        checks = QGridLayout()
+        for i, (key, text) in enumerate(CASILLAS.items()):
+            self.checks[key] = QCheckBox(text)
+            self.checks[key].clicked.connect(lambda on, key=key: self.set_aspecto(key, on))
+            checks.addWidget(self.checks[key], i // 2, i % 2)
+        form.addRow(checks)
+        self.reset = QPushButton(QIcon.fromTheme("edit-undo"), "Volver al aspecto original")
+        self.reset.clicked.connect(self.on_reset)
+        form.addRow(self.reset)
+        self.show_aspecto()
+        return tab
+
+    def color_realce(self) -> str:
+        return self.aspecto["realce"] or self.preview.property("realce").name()
+
+    def show_aspecto(self) -> None:
+        """Pone cada control en el valor actual, sin que eso cuente como un cambio."""
+        for key, slider in self.sliders.items():
+            slider.blockSignals(True)
+            slider.setValue(self.aspecto[key])
+            slider.blockSignals(False)
+            self.values[key].setText(f"{self.aspecto[key]}{MEDIDAS[key][3]}")
+        for key, check in self.checks.items():
+            check.setChecked(self.aspecto[key])
+        self.accent.setChecked(not self.aspecto["realce"])
+        self.realce.setEnabled(bool(self.aspecto["realce"]))
+        for button, color in ((self.fondo, self.aspecto["fondo"]), (self.realce, self.color_realce())):
+            swatch = QPixmap(16, 16)
+            swatch.fill(QColor(color))
+            button.setIcon(swatch)
+
+    def set_aspecto(self, key: str, value: object) -> None:
+        self.aspecto[key] = value
+        self.show_aspecto()
+        self.changed()
+
+    def pick(self, key: str, current: str) -> None:
+        color = QColorDialog.getColor(QColor(current), self, "Elegir color")
+        if color.isValid():
+            self.set_aspecto(key, color.name())
+
+    def on_reset(self) -> None:
+        self.aspecto = dict(ASPECTO)
+        self.show_aspecto()
+        self.changed()
+
+    @staticmethod
+    def item(acceso: dict) -> QListWidgetItem:
+        icon = QIcon.fromTheme(icono(acceso), QIcon.fromTheme("application-x-executable"))
+        item = QListWidgetItem(icon, acceso["nombre"])
+        item.setData(Qt.ItemDataRole.UserRole, acceso)
+        return item
+
+    @staticmethod
+    def instalados() -> list[dict]:
+        import gi  # solo acá: cargarlo demoraría el menú
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio
+        apps = [
+            programa(app.get_id().removesuffix(".desktop"), app.get_display_name(),
+                     app.get_icon().to_string() if app.get_icon() else "application-x-executable")
+            for app in Gio.AppInfo.get_all()
+            if app.should_show() and app.get_id() != "menu-f12.desktop"
+        ]
+        return sorted(apps, key=lambda a: a["nombre"].casefold())
+
+    def accesos(self) -> list[dict]:
+        return [self.menu.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.menu.count())]
+
+    def changed(self) -> None:
+        guardar(self.accesos(), self.place.currentData(), self.aspecto)
+        self.refresh()
+        self.preview.setProperty("accesos", para_qml(self.accesos()))
+        self.preview.setProperty("lugar", self.lugar_muestra(self.place.currentData()))
+        self.note.setVisible(self.place.currentData() == "centro")
+        self.preview.setProperty("aspecto", dict(self.aspecto))
+        desenfocar(self.preview)
+        self.preview.requestUpdate()  # sin redibujar, el lugar y el desenfoque nuevos no se aplican
+
+    def refresh(self) -> None:
+        row, count = self.menu.currentRow(), self.menu.count()
+        self.up.setEnabled(row > 0)
+        self.down.setEnabled(0 <= row < count - 1)
+        self.remove.setEnabled(row >= 0 and count > 1)  # un menú vacío no se podría abrir
+
+    def filter(self, text: str) -> None:
+        first = None
+        for i in range(self.others.count()):
+            item = self.others.item(i)
+            item.setHidden(text.casefold() not in item.text().casefold())
+            if first is None and not item.isHidden():
+                first = item
+        self.others.setCurrentItem(first)
+
+    def on_add(self) -> None:
+        item = self.others.currentItem()
+        if item is None or item.isHidden():
+            return
+        self.menu.addItem(self.others.takeItem(self.others.row(item)))
+        self.menu.setCurrentRow(self.menu.count() - 1)
+        self.changed()
+
+    def on_remove(self) -> None:
+        self.others.insertItem(0, self.menu.takeItem(self.menu.currentRow()))
+        self.filter(self.search.text())
+        self.changed()
+
+    def move_item(self, step: int) -> None:
+        row = self.menu.currentRow()
+        self.menu.insertItem(row + step, self.menu.takeItem(row))
+        self.menu.setCurrentRow(row + step)
+        self.changed()
+
+
+def desenfocar(window: QWindow) -> None:
+    """KWindowEffects::enableBlurBehind no existe para Python ni QML; si falta, queda sin desenfoque."""
+    aspecto = window.property("aspecto")
+    aspecto = aspecto.toVariant() if hasattr(aspecto, "toVariant") else aspecto
+    aire = window.property("aire")  # alrededor de la barra solo hay sombra
+    mask = QBitmap(window.size())
+    mask.clear()
+    painter = QPainter(mask)
+    painter.setBrush(Qt.GlobalColor.color1)
+    painter.drawRoundedRect(
+        aire, aire, window.width() - 2 * aire - 1, window.height() - 2 * aire - 1,
+        aspecto["radio"], aspecto["radio"])
+    painter.end()
+    region = QRegion(mask)
+    window.setMask(region)  # un clic en la sombra cuenta como un clic afuera
+    try:
+        blur = ctypes.CDLL("libKF6WindowSystem.so.6")._ZN14KWindowEffects16enableBlurBehindEP7QWindowbRK7QRegion
+    except (OSError, AttributeError):
+        return
+    blur.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_void_p]
+    blur.restype = None
+    blur(getCppPointer(window)[0], aspecto["desenfoque"], getCppPointer(region)[0])
+
+
+def para_qml(accesos: list[dict]) -> list[dict]:
+    return [{"nombre": a["nombre"], "icono": icono(a)} for a in accesos]
+
+
+def abrir_barra(accesos: list[dict], lugar: str, aspecto: dict, extra: dict) -> tuple[QQmlApplicationEngine, QWindow]:
+    engine = QQmlApplicationEngine()
+    engine.setProperty("_kirigamiTheme", "KirigamiPlasmaStyle")
+    engine.setInitialProperties({"accesos": para_qml(accesos), "lugar": lugar, "aspecto": aspecto, **extra})
+    engine.load(QML)
+    if not engine.rootObjects():
+        sys.exit(1)
+    window = engine.rootObjects()[0]
+    # El tamaño final llega después de cargar el QML.
+    window.widthChanged.connect(lambda: desenfocar(window))
+    window.heightChanged.connect(lambda: desenfocar(window))
+    desenfocar(window)
+    return engine, window
+
+
+def main() -> None:
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("menu-f12")
+    if CONFIGURAR:
+        settings = Configuracion()
+        settings.show()
+        sys.exit(app.exec())
+
+    accesos, lugar, aspecto = leer()
+    launcher = Lanzador(accesos)
+    engine, window = abrir_barra(accesos, lugar, aspecto, {"lanzador": launcher})
+    notifier = QSocketNotifier(servidor.fileno(), QSocketNotifier.Type.Read)
+    notifier.activated.connect(window.close)
+    app.exec()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Menú f12
+Comment=Accesos rápidos con la tecla f12
+Exec=@BIN@/menu-f12
+Icon=view-app-grid-symbolic
+Categories=Utility;
+StartupNotify=false
+X-KDE-Shortcuts=Launch (2)
+Actions=Configurar
+
+[Desktop Action Configurar]
+Name=Configurar el menú
+Icon=configure
+Exec=@BIN@/menu-f12 --configurar
