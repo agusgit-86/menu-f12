@@ -14,9 +14,14 @@ qml=$(/usr/bin/python3 -I -c 'from PySide6.QtCore import QLibraryInfo as L; prin
 
 install -Dm755 menu-f12 "$HOME/.local/bin/menu-f12"
 install -Dm644 menu.qml "$HOME/.local/share/menu-f12/menu.qml"
-mkdir -p "$HOME/.local/share/applications"
+mkdir -p "$HOME/.local/share/applications" "$HOME/.config/autostart"
 sed "s#@BIN@#$HOME/.local/bin#" menu-f12.desktop > "$HOME/.local/share/applications/menu-f12.desktop"
+sed "s#@BIN@#$HOME/.local/bin#" menu-f12-inicio.desktop > "$HOME/.config/autostart/menu-f12.desktop"
 kbuildsycoca6 >/dev/null 2>&1 # registra el atajo de teclado
+
+# Cambia la barra que esté cargada por la nueva
+pkill -f "^/usr/bin/python3 -I $HOME/.local/bin/menu-f12( --esperar)?$" || true
+kstart -- "$HOME/.local/bin/menu-f12" --esperar >/dev/null 2>&1
 
 echo "Listo. Tocá la tecla del lanzador (f12 en las HP). Si no abre, elegí otra tecla:"
 echo "Preferencias del sistema > Atajos > Menú f12."

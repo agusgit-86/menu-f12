@@ -50,7 +50,13 @@ Window {
     NumberAnimation { id: salida; target: menu; property: "t"; from: 0; to: 1 }
     // Recién con la ventana dibujada: si no, se pierde el principio
     property bool dibujada: false
-    Component.onCompleted: if (pegada && aspecto.animacion) t = 0
+    Component.onCompleted: preparar()
+    function preparar() {  // antes de cada vez que se muestra
+        salida.stop()
+        t = pegada && aspecto.animacion ? 0 : 1
+        dibujada = false
+        grid.currentIndex = 0
+    }
     onFrameSwapped: if (!dibujada) { dibujada = true; salir() }
 
     function limitar(x) { return Math.min(Math.max(x, 0), 1) }
@@ -156,7 +162,7 @@ Window {
 
     width: lateral ? salto + aire : (pegada ? largo : grid.width + aspecto.margen * 2) + aire * 2
     height: pegada && !lateral ? salto + aire : (pegada ? largo : grid.height + aspecto.margen * 2) + aire * 2
-    visible: true
+    visible: previa  // si no, la muestra mostrar(), en menu-f12
     onActiveChanged: if (!active && !previa) close()
 
     // La sombra, recortada con la forma de la barra para que no se vea a través de ella. Se dibuja

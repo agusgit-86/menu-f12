@@ -2,7 +2,10 @@
 """Menú de accesos rápidos para la tecla f12 (la del lanzador de HP).
 
   menu-f12               abre el menú; si ya está abierto, lo cierra
+  menu-f12 --esperar     lo deja cargado y escondido (al iniciar la sesión)
   menu-f12 --configurar  ventana para elegir los accesos, el lugar y el aspecto
+
+Al cerrarse queda cargado y escondido, porque arrancar de cero demora más de medio segundo.
 
 Se elige con el mouse, con el número de posición o con las flechas y Enter.
 Escape, otro f12 o tocar afuera lo cierran. Dos toques rápidos de f12 abren la
@@ -10,43 +13,44 @@ Vista general de KDE. El clic derecho abre la configuración.
 Fondo oscuro transparente; el degradé y el recuadro siguen el color de acento.
 """
 
-import ctypes
-import json
 import os
 import socket
-import subprocess
 import sys
 import time
-from pathlib import Path
 
-CANAL = Path(os.environ["XDG_RUNTIME_DIR"]) / "menu-f12.sock"
-CONFIG = Path.home() / ".config/menu-f12.json"
+INICIO = time.time()
+CANAL = os.environ["XDG_RUNTIME_DIR"] + "/menu-f12.sock"
 DOBLE_TOQUE = 0.5  # segundos entre un toque y el otro
 CONFIGURAR = sys.argv[1:] == ["--configurar"]
+ESPERAR = sys.argv[1:] == ["--esperar"]
 
 
-def segundo_toque() -> bool:
-    """Si el menú ya está abierto, conectarse lo cierra; si fue rápido, abre la Vista general."""
+def avisar() -> bool:
+    """Le pasa el toque a la barra que ya está cargada; atender() decide qué hacer."""
     try:
         with socket.socket(socket.AF_UNIX) as s:
-            s.connect(str(CANAL))
+            s.connect(CANAL)
+            if not ESPERAR:
+                s.sendall(str(INICIO).encode())
     except OSError:
         return False
-    if time.time() - CANAL.stat().st_mtime < DOBLE_TOQUE:
-        subprocess.run([
-            "busctl", "--user", "call", "org.kde.kglobalaccel", "/component/kwin",
-            "org.kde.kglobalaccel.Component", "invokeShortcut", "s", "Overview"], check=False)
     return True
 
 
-# Antes de cargar PySide, que tarda: así el segundo toque responde enseguida.
+# Antes de cargar lo demás, que tarda: así la barra ya cargada responde enseguida.
 if not CONFIGURAR:
-    if segundo_toque():
+    if avisar():
         sys.exit()
-    CANAL.unlink(missing_ok=True)
+    if os.path.exists(CANAL):
+        os.unlink(CANAL)
     servidor = socket.socket(socket.AF_UNIX)
-    servidor.bind(str(CANAL))
+    servidor.bind(CANAL)
     servidor.listen()
+
+import ctypes  # noqa: E402
+import json  # noqa: E402
+import subprocess  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 from PySide6.QtCore import QMetaObject, QObject, QProcess, QSize, QSocketNotifier, Qt, Slot  # noqa: E402
 from PySide6.QtGui import QBitmap, QColor, QIcon, QPainter, QPixmap, QPolygonF, QRegion, QWindow  # noqa: E402
@@ -62,6 +66,8 @@ from shiboken6 import getCppPointer  # noqa: E402
 TAPA = str(Path.home() / ".local/bin/tapa-despierta")
 # Con loadData (el QML adentro de este archivo) PySide se cuelga; desde un archivo no.
 QML = Path.home() / ".local/share/menu-f12/menu.qml"
+
+CONFIG = Path.home() / ".config/menu-f12.json"
 
 # Lo que no es un programa instalado. En CONFIG se guarda solo el id.
 FUNCIONES = {
@@ -563,11 +569,46 @@ def main() -> None:
         settings.show()
         sys.exit(app.exec())
 
+    app.setQuitOnLastWindowClosed(False)
     accesos, lugar, aspecto = leer()
     launcher = Lanzador(accesos)
     engine, window = abrir_barra(accesos, lugar, aspecto, {"lanzador": launcher})
+    puesto = {"accesos": para_qml(accesos), "lugar": lugar, "aspecto": aspecto}
+    abierta = 0.0  # cuándo fue el toque que la abrió
+
+    def mostrar(toque: float) -> None:
+        nonlocal abierta
+        abierta = toque
+        launcher.accesos, lugar, aspecto = leer()  # pueden haber cambiado desde la última vez
+        for name, value in (("accesos", para_qml(launcher.accesos)), ("lugar", lugar), ("aspecto", aspecto)):
+            if puesto[name] != value:
+                puesto[name] = value
+                window.setProperty(name, value)
+        QMetaObject.invokeMethod(window, "preparar")
+        window.show()
+        ajustar(window)
+
+    def atender() -> None:
+        conexion, _ = servidor.accept()
+        with conexion:
+            conexion.settimeout(0.2)
+            try:
+                toque = float(conexion.recv(32))
+            except (OSError, ValueError):  # --esperar no manda nada
+                return
+        if not window.isVisible():
+            mostrar(toque)
+            return
+        window.close()
+        if toque - abierta < DOBLE_TOQUE:  # la Vista general
+            QProcess.startDetached("busctl", [
+                "--user", "call", "org.kde.kglobalaccel", "/component/kwin",
+                "org.kde.kglobalaccel.Component", "invokeShortcut", "s", "Overview"])
+
     notifier = QSocketNotifier(servidor.fileno(), QSocketNotifier.Type.Read)
-    notifier.activated.connect(window.close)
+    notifier.activated.connect(atender)
+    if not ESPERAR:
+        mostrar(INICIO)
     app.exec()
 
 

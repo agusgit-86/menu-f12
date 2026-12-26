@@ -69,6 +69,7 @@ La barra viene con la tecla del lanzador de HP (`Launch (2)`). Si en tu teclado 
 
 ## Para saber
 
+- **Queda cargada en memoria.** Arranca escondida con la sesión y ocupa unos 80 MB; así abre en alrededor de una décima de segundo, en vez de más de media.
 - **Mantener la tecla apretada no hace nada.** En la notebook donde se probó, el teclado tarda 1,5 segundos en avisar que la estás manteniendo; por eso la Vista general se abre con dos toques.
 - **La fuerza del desenfoque es de todo KDE.** Se cambia en Preferencias del sistema → Efectos de escritorio → Desenfocar.
 
@@ -79,6 +80,7 @@ menu-f12/
 ├── menu-f12           el programa (Python)
 ├── menu.qml           el dibujo de la barra
 ├── menu-f12.desktop   el atajo de teclado
+├── menu-f12-inicio.desktop   el arranque con la sesión
 ├── install.sh / uninstall.sh
 └── docs/              imágenes del README
 ```
@@ -87,7 +89,7 @@ La configuración se guarda en `~/.config/menu-f12.json`.
 
 ## Créditos
 
-Versión 1.1. Hecho con [Claude Code](https://claude.com/claude-code) 2.1.330 (modelo Claude Opus 5.6), el asistente de programación de Anthropic. Los íconos de las imágenes son del tema Breeze de KDE (LGPL).
+Versión 1.2. Hecho con [Claude Code](https://claude.com/claude-code) 2.1.330 (modelo Claude Opus 5.6), el asistente de programación de Anthropic. Los íconos de las imágenes son del tema Breeze de KDE (LGPL).
 
 ## Licencia
 

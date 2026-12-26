@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Menú f12
+Comment=Lo deja cargado, para que abra rápido
+Exec=@BIN@/menu-f12 --esperar
+Icon=view-app-grid-symbolic
+OnlyShowIn=KDE;
