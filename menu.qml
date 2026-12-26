@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Shapes
 import org.kde.kirigami as Kirigami
 import org.kde.layershell as LayerShell
 
@@ -15,7 +16,125 @@ Window {
     readonly property color realce: aspecto.realce || Kirigami.Theme.focusColor
     readonly property color fondo: aspecto.fondo
     readonly property int caida: Math.round(aspecto.sombra / 4)  // la sombra cae un poco hacia abajo
-    readonly property int aire: aspecto.sombra + caida           // lugar para la sombra alrededor de la barra
+    // lugar alrededor de la barra para la sombra y, si sale animada, para que se pase un poco
+    readonly property int aire: aspecto.sombra + caida + (pegada ? Math.ceil(salto * 0.3) : 0)
+
+    // Pegada al borde: "u" es la posición a lo largo del borde y "v" lo que se aleja de él.
+    readonly property string costado: {
+        const lateral = ["izquierda", "derecha"].find(l => lugar.includes(l)) ?? ""
+        const otro = ["abajo", "arriba"].find(l => lugar.includes(l)) ?? ""
+        return !aspecto.forma ? "" : aspecto.vertical ? lateral || otro : otro || lateral
+    }
+    readonly property bool pegada: costado !== ""
+    readonly property bool lateral: costado === "izquierda" || costado === "derecha"
+    readonly property real salto: (lateral ? grid.width : grid.height) + aspecto.margen * 2
+    readonly property real punta: aspecto.forma === "curvas" ? Math.min(Math.max(aspecto.radio, 8), salto / 2)
+        : aspecto.forma === "ola" ? salto * 1.2 : 0  // lo que ocupa la forma antes y después de los íconos
+    readonly property real largo: (lateral ? grid.height : grid.width) + (aspecto.margen + punta) * 2
+
+    property real t: 1  // la salida, de 0 a 1
+    readonly property var duraciones: ({chicle: 800, gelatina: 1000, rebote: 750, deslizar: 350, domino: 950})
+    readonly property var quieta: pegada ? contorno(1) : []
+    readonly property var curva: pegada ? contorno(t) : []  // la usa también desenfocar(), en menu-f12
+
+    function salir() {
+        const d = duraciones[aspecto.animacion]
+        if (pegada && d && Kirigami.Units.longDuration > 1) {  // 1 o menos: animaciones apagadas en KDE
+            salida.duration = d * 100 / aspecto.velocidad
+            salida.restart()
+        } else {
+            salida.stop()
+            t = 1
+        }
+    }
+    NumberAnimation { id: salida; target: menu; property: "t"; from: 0; to: 1 }
+    // Recién con la ventana dibujada: si no, se pierde el principio
+    property bool dibujada: false
+    Component.onCompleted: if (pegada && aspecto.animacion) t = 0
+    onFrameSwapped: if (!dibujada) { dibujada = true; salir() }
+
+    function limitar(x) { return Math.min(Math.max(x, 0), 1) }
+    function resorte(x, freno, vueltas) { return x <= 0 ? 0 : 1 - Math.exp(-freno * x) * Math.cos(vueltas * x) }
+    function picar(x) {
+        for (const [desde, hasta, piso] of [[0, 4, 0], [4, 8, 0.75], [8, 10, 0.9375], [10, 11, 0.984375]])
+            if (x * 11 < hasta) {
+                const y = x * 11 - (desde ? (desde + hasta) / 2 : 0)
+                return piso + y * y / 16
+            }
+        return 1
+    }
+
+    // Dónde está en el momento t el punto que termina en (u, v), y de qué tamaño se ve un ícono ahí
+    function deformar(u, v, t) {
+        if (t >= 1) return {u: u, v: v, k: 1}
+        const medio = largo / 2
+        const lejos = Math.abs(u - medio) / medio
+        let k = 1
+        switch (aspecto.animacion) {
+        case "chicle":  // el medio tira de las puntas
+            k = resorte(limitar(t * 1.5 - lejos * lejos * 0.5), 7, 11)
+            return {u: u, v: v * k, k: k}
+        case "domino":  // de una punta a la otra
+            k = resorte(limitar(t * 1.7 - u / largo * 0.7), 7, 11)
+            return {u: u, v: v * k, k: k}
+        case "gelatina":  // sale pareja, se pasa y queda temblando, igual para los dos lados
+            k = resorte(t, 7, 13) + 0.16 * Math.sin(24 * t) * Math.exp(-4 * t) * Math.cos(2 * Math.PI * lejos)
+            return {u: medio + (u - medio) * (1 + (1 - k) * 0.06), v: v * k, k: k}
+        case "rebote":
+            return {u: u, v: v - salto * (1 - picar(t)), k: 1}
+        case "deslizar":  // entra derecho desde el borde y frena suave
+            return {u: u, v: v - salto * Math.pow(1 - t, 3), k: 1}
+        }
+        return {u: u, v: v, k: 1}
+    }
+
+    function aPantalla(u, v) {
+        return costado === "abajo" ? Qt.point(aire + u, height - v)
+            : costado === "arriba" ? Qt.point(aire + u, v)
+            : costado === "izquierda" ? Qt.point(v, aire + u) : Qt.point(width - v, aire + u)
+    }
+
+    // El contorno, como una lista de puntos muy juntos para que se pueda deformar
+    function contorno(t) {
+        const mitad = [], paso = Math.PI / 32, r = Math.min(aspecto.radio, salto - (aspecto.forma === "curvas" ? punta : 0), largo / 2 - punta)
+        if (aspecto.forma === "ola") {
+            const ancho = salto * 1.6
+            for (let i = 0; i <= 40; i++) {
+                const s = i / 40, q = 1 - s
+                mitad.push([ancho * (3 * q * q * s * 0.55 + 3 * q * s * s * 0.45 + s * s * s), salto * (3 * q * s * s + s * s * s)])
+            }
+        } else {
+            if (punta)
+                for (let i = 0; i <= 16; i++)
+                    mitad.push([punta * Math.sin(i * paso), punta * (1 - Math.cos(i * paso))])
+            else
+                mitad.push([0, 0])
+            for (let i = 0; i <= 16; i++)
+                mitad.push([punta + r * (1 - Math.cos(i * paso)), salto - r + r * Math.sin(i * paso)])
+        }
+        const desde = mitad[mitad.length - 1][0], hasta = largo - desde, n = Math.max(1, Math.ceil((hasta - desde) / 5))
+        const todos = mitad.slice()
+        for (let i = 1; i < n; i++)
+            todos.push([desde + (hasta - desde) * i / n, salto])
+        for (const [u, v] of mitad.reverse())
+            todos.push([largo - u, v])
+        const puntos = todos.map(([u, v]) => { const p = deformar(u, v, t); return aPantalla(p.u, p.v) })
+        // Se cierra del otro lado del borde, donde no se ve
+        const a = deformar(0, 0, t).u, b = deformar(largo, 0, t).u
+        return [aPantalla(a, -80), ...puntos, aPantalla(b, -80), aPantalla(a, -80)]
+    }
+
+    component Silueta: Shape {
+        property alias trazo: trazo
+        width: menu.width
+        height: menu.height
+        ShapePath {
+            id: trazo
+            strokeWidth: -1
+            fillColor: "black"
+            PathPolyline { path: menu.curva }
+        }
+    }
 
     flags: Qt.FramelessWindowHint | (previa ? Qt.WindowTransparentForInput : 0)
     color: "transparent"
@@ -28,47 +147,61 @@ Window {
     LayerShell.Window.keyboardInteractivity: previa
         ? LayerShell.Window.KeyboardInteractivityNone : LayerShell.Window.KeyboardInteractivityOnDemand
     // La barra queda en el mismo lugar con o sin sombra: lo que sobra se sale por el borde
-    LayerShell.Window.margins.top: -aire
-    LayerShell.Window.margins.bottom: -aire
-    LayerShell.Window.margins.left: -aire
-    LayerShell.Window.margins.right: -aire
+    readonly property int afuera: (pegada ? 0 : aspecto.distancia) - aire
+    LayerShell.Window.margins.top: costado === "arriba" ? 0 : afuera
+    LayerShell.Window.margins.bottom: costado === "abajo" ? 0 : afuera
+    LayerShell.Window.margins.left: costado === "izquierda" ? 0 : afuera
+    LayerShell.Window.margins.right: costado === "derecha" ? 0 : afuera
     LayerShell.Window.exclusionZone: 0  // al lado de los paneles, no encima
 
-    width: grid.width + (aspecto.margen + aire) * 2
-    height: grid.height + (aspecto.margen + aire) * 2
+    width: lateral ? salto + aire : (pegada ? largo : grid.width + aspecto.margen * 2) + aire * 2
+    height: pegada && !lateral ? salto + aire : (pegada ? largo : grid.height + aspecto.margen * 2) + aire * 2
     visible: true
     onActiveChanged: if (!active && !previa) close()
 
-    // La sombra, recortada con la forma de la barra para que no se vea a través de ella
+    // La sombra, recortada con la forma de la barra para que no se vea a través de ella. Se dibuja
+    // más grande que la ventana para que, pegada al borde, no se corte antes de llegar a él.
+    readonly property int sobra: 64
     Item {
         id: sombra
         anchors.fill: parent
+        anchors.margins: -menu.sobra
         visible: false
         layer.enabled: menu.aspecto.sombra > 0
+        layer.samples: 4
         RectangularShadow {
+            visible: !menu.pegada
             anchors.fill: parent
-            anchors.margins: menu.aire
+            anchors.margins: menu.aire + menu.sobra
             radius: menu.aspecto.radio
             blur: menu.aspecto.sombra
             offset.y: menu.caida
-            color: Qt.rgba(0, 0, 0, menu.aspecto.fuerza / 100)
         }
+        Silueta { visible: menu.pegada; x: menu.sobra; y: menu.sobra + menu.caida }
     }
     Item {
         id: recorte
-        anchors.fill: parent
+        anchors.fill: sombra
         visible: false
         layer.enabled: menu.aspecto.sombra > 0
+        layer.samples: 4
         Rectangle {
+            visible: !menu.pegada
             anchors.fill: parent
-            anchors.margins: menu.aire
+            anchors.margins: menu.aire + menu.sobra
             radius: menu.aspecto.radio
         }
+        Silueta { visible: menu.pegada; x: menu.sobra; y: menu.sobra }
     }
     MultiEffect {
-        anchors.fill: parent
+        anchors.fill: sombra
         visible: menu.aspecto.sombra > 0
+        opacity: menu.aspecto.fuerza / 100
         source: sombra
+        autoPaddingEnabled: false
+        blurEnabled: menu.pegada  // RectangularShadow ya viene difuminada
+        blurMax: 64
+        blur: menu.aspecto.sombra / 64
         maskEnabled: true
         maskInverted: true
         maskSource: recorte
@@ -76,19 +209,32 @@ Window {
         maskSpreadAtMin: 1
     }
 
+    readonly property color arriba: Qt.alpha(fondo, aspecto.opacidad / 100)
+    readonly property color tinte: Qt.tint(fondo, Qt.alpha(realce, aspecto.degrade / 100))
+    readonly property color abajo: Qt.alpha(tinte, aspecto.opacidad / 100)
     Rectangle {
+        visible: !menu.pegada
         anchors.fill: parent
         anchors.margins: menu.aire
         radius: menu.aspecto.radio
         border.width: menu.aspecto.borde
         border.color: menu.realce
         gradient: Gradient {
-            GradientStop { position: 0; color: Qt.alpha(menu.fondo, menu.aspecto.opacidad / 100) }
-            GradientStop {
-                position: 1
-                readonly property color c: Qt.tint(menu.fondo, Qt.alpha(menu.realce, menu.aspecto.degrade / 100))
-                color: Qt.alpha(c, menu.aspecto.opacidad / 100)
-            }
+            GradientStop { position: 0; color: menu.arriba }
+            GradientStop { position: 1; color: menu.abajo }
+        }
+    }
+    Silueta {
+        visible: menu.pegada
+        layer.enabled: visible
+        layer.samples: 4  // bordes suaves
+        trazo.strokeWidth: menu.aspecto.borde || -1
+        trazo.strokeColor: menu.realce
+        trazo.fillGradient: LinearGradient {
+            y1: menu.lateral ? menu.aire : menu.costado === "abajo" ? menu.aire : 0
+            y2: menu.lateral ? menu.height - menu.aire : menu.costado === "abajo" ? menu.height : menu.salto
+            GradientStop { position: 0; color: menu.arriba }
+            GradientStop { position: 1; color: menu.abajo }
         }
     }
 
@@ -101,16 +247,33 @@ Window {
     GridView {
         id: grid
         readonly property int lado: menu.aspecto.icono + menu.aspecto.separacion
-        anchors.centerIn: parent
+        x: menu.costado === "izquierda" ? menu.aspecto.margen
+            : menu.costado === "derecha" ? menu.width - menu.aspecto.margen - width : (menu.width - width) / 2
+        y: menu.costado === "arriba" ? menu.aspecto.margen
+            : menu.costado === "abajo" ? menu.height - menu.aspecto.margen - height : (menu.height - height) / 2
         width: menu.aspecto.vertical ? cellWidth : cellWidth * count
         height: menu.aspecto.vertical ? cellHeight * count : cellHeight
         cellWidth: menu.aspecto.nombres ? Math.max(lado, Kirigami.Units.gridUnit * 4) : lado
         cellHeight: menu.aspecto.nombres ? lado + Math.ceil(letra.height) : lado
         interactive: false
         keyNavigationEnabled: true
+        keyNavigationWraps: true  // del último se pasa al primero, y al revés
         focus: true
         model: menu.accesos
+        // Cuánto hay que correr y achicar, mientras sale, la celda que termina en (cx, cy)
+        function viaje(cx, cy) {
+            if (menu.t >= 1 || !menu.pegada) return {x: 0, y: 0, k: 1}
+            const x = grid.x + cx + cellWidth / 2, y = grid.y + cy + cellHeight / 2
+            const p = menu.deformar((menu.lateral ? y : x) - menu.aire,
+                {abajo: menu.height - y, arriba: y, izquierda: x, derecha: menu.width - x}[menu.costado], menu.t)
+            const d = menu.aPantalla(p.u, p.v)
+            return {x: d.x - x, y: d.y - y, k: Math.max(p.k, 0)}
+        }
         highlight: Item {
+            id: marca
+            readonly property var paso: grid.viaje(x, y)
+            transform: Translate { x: marca.paso.x; y: marca.paso.y }
+            scale: paso.k
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: Math.max(0, menu.aspecto.separacion / 2 - menu.aspecto.recuadro)
@@ -135,6 +298,10 @@ Window {
         }
 
         delegate: MouseArea {
+            id: celda
+            readonly property var paso: grid.viaje(x, y)
+            transform: Translate { x: celda.paso.x; y: celda.paso.y }
+            scale: paso.k
             required property int index
             required property var modelData
             width: grid.cellWidth

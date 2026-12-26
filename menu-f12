@@ -48,13 +48,13 @@ if not CONFIGURAR:
     servidor.bind(str(CANAL))
     servidor.listen()
 
-from PySide6.QtCore import QObject, QProcess, QSize, QSocketNotifier, Qt, Slot  # noqa: E402
-from PySide6.QtGui import QBitmap, QColor, QIcon, QPainter, QPixmap, QRegion, QWindow  # noqa: E402
+from PySide6.QtCore import QMetaObject, QObject, QProcess, QSize, QSocketNotifier, Qt, Slot  # noqa: E402
+from PySide6.QtGui import QBitmap, QColor, QIcon, QPainter, QPixmap, QPolygonF, QRegion, QWindow  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QFormLayout, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSlider, QTabWidget,
-    QVBoxLayout, QWidget,
+    QToolButton, QVBoxLayout, QWidget,
 )
 from shiboken6 import getCppPointer  # noqa: E402
 
@@ -112,8 +112,16 @@ LUGARES = {
     "derecha": "En el costado derecho",
 }
 
+# Los nombres de la izquierda también los usa menu.qml.
+FORMAS = {"": "No", "recta": "Recta", "curvas": "Con curvas", "ola": "Ola"}
+ANIMACIONES = {
+    "chicle": "Chicle", "gelatina": "Gelatina", "domino": "Dominó",
+    "rebote": "Rebote", "deslizar": "Deslizar", "": "Sin animación",
+}
 
-ASPECTO = {  # medidas en píxeles; fuerza (de la sombra), opacidad y degradé en %
+ASPECTO = {  # medidas en píxeles; velocidad, fuerza (de la sombra), opacidad y degradé en %
+    "distancia": 0,  # al borde de la pantalla o al panel; no se usa si está pegada
+    "forma": "", "animacion": "chicle", "velocidad": 100,  # con forma, está pegada al borde y sale animada
     "icono": 22, "separacion": 12, "margen": 8, "recuadro": 4, "radio": 5, "borde": 0,
     "sombra": 0, "fuerza": 60,
     "opacidad": 55, "degrade": 30,  # el degradé es cuánto se tiñe la parte de abajo con el realce
@@ -122,6 +130,8 @@ ASPECTO = {  # medidas en píxeles; fuerza (de la sombra), opacidad y degradé e
 }
 # Los que se eligen con una barra deslizante: texto, mínimo, máximo y unidad
 MEDIDAS = {
+    "velocidad": ("Velocidad de la animación", 25, 300, " %"),
+    "distancia": ("Separación del borde de la pantalla", 0, 200, " px"),
     "icono": ("Tamaño de los íconos", 16, 64, " px"),
     "separacion": ("Espacio entre íconos", 4, 40, " px"),
     "margen": ("Margen hacia adentro", 0, 32, " px"),
@@ -149,6 +159,8 @@ def leer_aspecto(saved: object) -> dict:
             continue
         if key in MEDIDAS:
             value = min(max(value, MEDIDAS[key][1]), MEDIDAS[key][2])
+        elif value not in {"forma": FORMAS, "animacion": ANIMACIONES}.get(key, (value,)):
+            continue
         elif key in ("fondo", "realce") and not QColor(value).isValid() and value != ASPECTO[key]:
             continue
         aspecto[key] = value
@@ -217,7 +229,7 @@ class Configuracion(QWidget):
         self.resize(720, 560)
         accesos, lugar, self.aspecto = leer()
         self.engine, self.preview = abrir_barra(
-            accesos, self.lugar_muestra(lugar), self.aspecto, {"previa": True, "lanzador": None})
+            accesos, self.lugar_muestra(lugar), self.aspecto_muestra(lugar), {"previa": True, "lanzador": None})
 
         tabs = QTabWidget()
         tabs.addTab(self.tab_accesos(accesos), QIcon.fromTheme("view-list-icons"), "Accesos")
@@ -238,6 +250,9 @@ class Configuracion(QWidget):
     @staticmethod
     def lugar_muestra(lugar: str) -> str:
         return "arriba" if lugar == "centro" else lugar  # en el centro taparía esta ventana
+
+    def aspecto_muestra(self, lugar: str) -> dict:
+        return {**self.aspecto, "forma": ""} if lugar == "centro" else dict(self.aspecto)
 
     def closeEvent(self, event) -> None:
         event.accept()
@@ -302,6 +317,20 @@ class Configuracion(QWidget):
         self.note.setVisible(lugar == "centro")
         form.addRow("", self.note)
 
+        self.forma, self.animacion = QComboBox(), QComboBox()
+        self.play = QToolButton(icon=QIcon.fromTheme("media-playback-start"), toolTip="Ver la animación")
+        self.play.clicked.connect(self.animar)
+        glued = QHBoxLayout()
+        for key, combo, options in (("forma", self.forma, FORMAS), ("animacion", self.animacion, ANIMACIONES)):
+            for value, text in options.items():
+                combo.addItem(text, value)
+            combo.activated.connect(lambda _, key=key, combo=combo: self.on_pegada(key, combo.currentData()))
+        glued.addWidget(self.forma, 1)
+        glued.addWidget(QLabel("Cómo sale"))
+        glued.addWidget(self.animacion, 1)
+        glued.addWidget(self.play)
+        form.addRow("Pegada al borde", glued)
+
         self.sliders, self.values, self.checks = {}, {}, {}
         for key, (text, low, high, _) in MEDIDAS.items():
             slider, value = QSlider(Qt.Orientation.Horizontal, minimum=low, maximum=high), QLabel()
@@ -312,6 +341,9 @@ class Configuracion(QWidget):
             row.addWidget(value)
             form.addRow(text, row)
             self.sliders[key], self.values[key] = slider, value
+        speed = self.sliders["velocidad"]
+        speed.sliderReleased.connect(self.animar)
+        speed.valueChanged.connect(lambda: speed.isSliderDown() or self.animar())
 
         self.fondo, self.realce = QPushButton("Elegir…"), QPushButton("Elegir…")
         self.fondo.clicked.connect(lambda: self.pick("fondo", self.aspecto["fondo"]))
@@ -347,6 +379,9 @@ class Configuracion(QWidget):
             slider.setValue(self.aspecto[key])
             slider.blockSignals(False)
             self.values[key].setText(f"{self.aspecto[key]}{MEDIDAS[key][3]}")
+        for key, combo in (("forma", self.forma), ("animacion", self.animacion)):
+            combo.setCurrentIndex(combo.findData(self.aspecto[key]))
+        self.refresh_pegada()
         for key, check in self.checks.items():
             check.setChecked(self.aspecto[key])
         self.accent.setChecked(not self.aspecto["realce"])
@@ -355,6 +390,22 @@ class Configuracion(QWidget):
             swatch = QPixmap(16, 16)
             swatch.fill(QColor(color))
             button.setIcon(swatch)
+
+    def refresh_pegada(self) -> None:
+        edge = self.place.currentData() != "centro"  # en el centro no hay borde
+        glued = edge and bool(self.aspecto["forma"])
+        self.forma.setEnabled(edge)
+        self.animacion.setEnabled(glued)
+        for control in (self.play, self.sliders["velocidad"]):
+            control.setEnabled(glued and bool(self.aspecto["animacion"]))
+        self.sliders["distancia"].setEnabled(not glued)
+
+    def on_pegada(self, key: str, value: str) -> None:
+        self.set_aspecto(key, value)
+        self.animar()
+
+    def animar(self) -> None:
+        QMetaObject.invokeMethod(self.preview, "salir")
 
     def set_aspecto(self, key: str, value: object) -> None:
         self.aspecto[key] = value
@@ -400,8 +451,9 @@ class Configuracion(QWidget):
         self.preview.setProperty("accesos", para_qml(self.accesos()))
         self.preview.setProperty("lugar", self.lugar_muestra(self.place.currentData()))
         self.note.setVisible(self.place.currentData() == "centro")
-        self.preview.setProperty("aspecto", dict(self.aspecto))
-        desenfocar(self.preview)
+        self.refresh_pegada()
+        self.preview.setProperty("aspecto", self.aspecto_muestra(self.place.currentData()))
+        ajustar(self.preview)
         self.preview.requestUpdate()  # sin redibujar, el lugar y el desenfoque nuevos no se aplican
 
     def refresh(self) -> None:
@@ -439,28 +491,48 @@ class Configuracion(QWidget):
         self.changed()
 
 
-def desenfocar(window: QWindow) -> None:
-    """KWindowEffects::enableBlurBehind no existe para Python ni QML; si falta, queda sin desenfoque."""
-    aspecto = window.property("aspecto")
-    aspecto = aspecto.toVariant() if hasattr(aspecto, "toVariant") else aspecto
-    aire = window.property("aire")  # alrededor de la barra solo hay sombra
+def leer_qml(window: QWindow, name: str) -> object:
+    value = window.property(name)
+    return value.toVariant() if hasattr(value, "toVariant") else value
+
+
+def silueta(window: QWindow, points: str) -> QRegion:
+    """La forma de la barra, sin la sombra. points es la propiedad con el contorno si está pegada al borde."""
     mask = QBitmap(window.size())
     mask.clear()
     painter = QPainter(mask)
     painter.setBrush(Qt.GlobalColor.color1)
-    painter.drawRoundedRect(
-        aire, aire, window.width() - 2 * aire - 1, window.height() - 2 * aire - 1,
-        aspecto["radio"], aspecto["radio"])
+    if contorno := leer_qml(window, points):
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPolygon(QPolygonF(contorno))
+    else:
+        aire, radio = window.property("aire"), leer_qml(window, "aspecto")["radio"]
+        painter.drawRoundedRect(
+            aire, aire, window.width() - 2 * aire - 1, window.height() - 2 * aire - 1, radio, radio)
     painter.end()
-    region = QRegion(mask)
-    window.setMask(region)  # un clic en la sombra cuenta como un clic afuera
-    try:
-        blur = ctypes.CDLL("libKF6WindowSystem.so.6")._ZN14KWindowEffects16enableBlurBehindEP7QWindowbRK7QRegion
-    except (OSError, AttributeError):
-        return
-    blur.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_void_p]
-    blur.restype = None
-    blur(getCppPointer(window)[0], aspecto["desenfoque"], getCppPointer(region)[0])
+    return QRegion(mask)
+
+
+try:
+    BLUR = ctypes.CDLL("libKF6WindowSystem.so.6")._ZN14KWindowEffects16enableBlurBehindEP7QWindowbRK7QRegion
+    BLUR.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_void_p]
+    BLUR.restype = None
+except (OSError, AttributeError):
+    BLUR = None
+
+
+def desenfocar(window: QWindow) -> None:
+    """KWindowEffects::enableBlurBehind no existe para Python ni QML; si falta, queda sin desenfoque."""
+    if BLUR:
+        region = silueta(window, "curva")
+        # Una región vacía (la barra todavía escondida) sería desenfocar toda la ventana
+        BLUR(getCppPointer(window)[0], leer_qml(window, "aspecto")["desenfoque"] and not region.isEmpty(),
+             getCppPointer(region)[0])
+
+
+def ajustar(window: QWindow) -> None:
+    window.setMask(silueta(window, "quieta"))  # un clic en la sombra cuenta como un clic afuera
+    desenfocar(window)
 
 
 def para_qml(accesos: list[dict]) -> list[dict]:
@@ -476,9 +548,10 @@ def abrir_barra(accesos: list[dict], lugar: str, aspecto: dict, extra: dict) -> 
         sys.exit(1)
     window = engine.rootObjects()[0]
     # El tamaño final llega después de cargar el QML.
-    window.widthChanged.connect(lambda: desenfocar(window))
-    window.heightChanged.connect(lambda: desenfocar(window))
-    desenfocar(window)
+    window.widthChanged.connect(lambda: ajustar(window))
+    window.heightChanged.connect(lambda: ajustar(window))
+    window.curvaChanged.connect(lambda: desenfocar(window))  # acompaña a la animación
+    ajustar(window)
     return engine, window
 
 

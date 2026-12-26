@@ -14,7 +14,7 @@ Una barra chica de accesos rápidos para **KDE Plasma 6**, que se abre con la te
 | Tocarla de nuevo, Escape o clic afuera | La cierra |
 | Dos toques rápidos | Abre la Vista general de KDE (escritorios y ventanas) |
 | `1` a `9` | Abre el acceso de esa posición |
-| Flechas y Enter, o clic | Abre el acceso elegido |
+| Flechas y Enter, o clic | Abre el acceso elegido (del último se pasa al primero) |
 | Clic derecho | Abre la configuración |
 
 ## Configuración
@@ -22,7 +22,10 @@ Una barra chica de accesos rápidos para **KDE Plasma 6**, que se abre con la te
 Los cambios se guardan solos y se ven en la barra al momento.
 
 - **Accesos:** agregar, quitar y ordenar cualquier programa instalado, además de bloquear la pantalla, suspender, el menú de apagado y WhatsApp Web. Si tenés [Tapa despierta](https://github.com/agusgit-86/tapa-despierta), también se puede prender y apagar desde acá.
-- **Aspecto:** lugar en la pantalla, tamaño, márgenes, esquinas, borde, sombra, opacidad, degradé, colores, barra horizontal o vertical, nombres y números. Usa el color de acento del sistema, o el que elijas.
+- **Aspecto:** lugar en la pantalla, separación del borde, tamaño, márgenes, esquinas, borde, sombra, opacidad, degradé, colores, barra horizontal o vertical, nombres y números. Usa el color de acento del sistema, o el que elijas.
+- **Pegada al borde:** la barra puede salir del borde de la pantalla, en tres formas (recta, con curvas u ola) y con cinco animaciones: chicle, gelatina, dominó, rebote y deslizar. La velocidad se puede cambiar. Si apagaste las animaciones en KDE, aparece sin moverse.
+
+![Las tres formas: recta, con curvas y ola](docs/formas.png)
 
 ![La pestaña Aspecto](docs/aspecto.png)
 
@@ -84,7 +87,7 @@ La configuración se guarda en `~/.config/menu-f12.json`.
 
 ## Créditos
 
-Versión 1.0. Hecho con [Claude Code](https://claude.com/claude-code) 2.1.330 (modelo Claude Opus 5.6), el asistente de programación de Anthropic. Los íconos de las imágenes son del tema Breeze de KDE (LGPL).
+Versión 1.1. Hecho con [Claude Code](https://claude.com/claude-code) 2.1.330 (modelo Claude Opus 5.6), el asistente de programación de Anthropic. Los íconos de las imágenes son del tema Breeze de KDE (LGPL).
 
 ## Licencia
 
