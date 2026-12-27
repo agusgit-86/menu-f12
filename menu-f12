@@ -579,6 +579,7 @@ def main() -> None:
     def mostrar(toque: float) -> None:
         nonlocal abierta
         abierta = toque
+        window.close()  # por si todavía se estaba yendo
         launcher.accesos, lugar, aspecto = leer()  # pueden haber cambiado desde la última vez
         for name, value in (("accesos", para_qml(launcher.accesos)), ("lugar", lugar), ("aspecto", aspecto)):
             if puesto[name] != value:
@@ -596,11 +597,12 @@ def main() -> None:
                 toque = float(conexion.recv(32))
             except (OSError, ValueError):  # --esperar no manda nada
                 return
-        if not window.isVisible():
+        if not window.isVisible() or window.property("yendose"):
             mostrar(toque)
-            return
-        window.close()
-        if toque - abierta < DOBLE_TOQUE:  # la Vista general
+        elif toque - abierta >= DOBLE_TOQUE:
+            QMetaObject.invokeMethod(window, "irse")
+        else:  # la Vista general
+            window.close()
             QProcess.startDetached("busctl", [
                 "--user", "call", "org.kde.kglobalaccel", "/component/kwin",
                 "org.kde.kglobalaccel.Component", "invokeShortcut", "s", "Overview"])

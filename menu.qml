@@ -37,10 +37,13 @@ Window {
     readonly property var quieta: pegada ? contorno(1) : []
     readonly property var curva: pegada ? contorno(t) : []  // la usa también desenfocar(), en menu-f12
 
+    // Cuánto dura la salida; 0 si aparece de una. longDuration es 1 o menos con las animaciones de KDE apagadas
+    readonly property real duracion: pegada && Kirigami.Units.longDuration > 1
+        ? (duraciones[aspecto.animacion] ?? 0) * 100 / aspecto.velocidad : 0
+
     function salir() {
-        const d = duraciones[aspecto.animacion]
-        if (pegada && d && Kirigami.Units.longDuration > 1) {  // 1 o menos: animaciones apagadas en KDE
-            salida.duration = d * 100 / aspecto.velocidad
+        if (duracion) {
+            salida.duration = duracion
             salida.restart()
         } else {
             salida.stop()
@@ -48,12 +51,40 @@ Window {
         }
     }
     NumberAnimation { id: salida; target: menu; property: "t"; from: 0; to: 1 }
+
+    // Al cerrar vuelve por donde vino, más rápido
+    property bool yendose: false
+    property bool completa: false  // se va después de haber salido del todo; si no, solo retrocede
+    function irse() {
+        if (!visible || yendose) return
+        salida.stop()
+        if (duracion) {
+            completa = t > 0.95
+            yendose = true
+            vuelta.restart()
+        } else {
+            close()
+        }
+    }
+    NumberAnimation {
+        id: vuelta
+        target: menu
+        property: "t"
+        to: 0
+        // Dominó avanza a la misma velocidad que al entrar
+        duration: menu.duracion * (menu.sigue ? 0.41 : 0.33)
+        easing.type: Easing.OutCubic  // apurada al principio, que es cuando casi no se mueve
+        onFinished: menu.close()
+    }
     // Recién con la ventana dibujada: si no, se pierde el principio
     property bool dibujada: false
     Component.onCompleted: preparar()
     function preparar() {  // antes de cada vez que se muestra
         salida.stop()
-        t = pegada && aspecto.animacion ? 0 : 1
+        vuelta.stop()
+        yendose = false
+        completa = false
+        t = duracion ? 0 : 1
         dibujada = false
         grid.currentIndex = 0
     }
@@ -83,8 +114,9 @@ Window {
         case "domino":  // de una punta a la otra
             k = resorte(limitar(t * 1.7 - u / largo * 0.7), 7, 11)
             return {u: u, v: v * k, k: k}
-        case "gelatina":  // sale pareja, se pasa y queda temblando, igual para los dos lados
-            k = resorte(t, 7, 13) + 0.16 * Math.sin(24 * t) * Math.exp(-4 * t) * Math.cos(2 * Math.PI * lejos)
+        case "gelatina":  // sale pareja, se pasa y queda temblando, igual para los dos lados; se va derecha
+            k = resorte(t, 7, 13)
+                + (completa ? 0 : 0.16 * Math.sin(24 * t) * Math.exp(-4 * t) * Math.cos(2 * Math.PI * lejos))
             return {u: medio + (u - medio) * (1 + (1 - k) * 0.06), v: v * k, k: k}
         case "rebote":
             return {u: u, v: v - salto * (1 - picar(t)), k: 1}
@@ -94,17 +126,40 @@ Window {
         return {u: u, v: v, k: 1}
     }
 
+    // La ida de "domino" sigue el movimiento de la entrada: la punta de arriba (o de la izquierda) avanza sin
+    // cambiar de forma hasta la otra, y al final las dos juntas se achican parejo. Así nunca queda un ángulo agudo.
+    readonly property bool sigue: completa && aspecto.animacion === "domino"
+    function seguir(u, v, t, icono) {
+        const inicio = largo * (1 - Math.cbrt(t))  // la raíz deshace el OutCubic de la vuelta: avanza parejo
+        const f = Math.min(1, (largo - inicio) / (2 * hombro)), h = hombro * f
+        if (icono) {  // los íconos se quedan en su lugar y se achican justo antes de que los alcance la punta
+            const celda = lateral ? grid.cellHeight : grid.cellWidth
+            const primero = punta + aspecto.margen + celda / 2
+            const x = limitar(1 - (inicio + primero - u) / (celda * 0.55))
+            return {u: u, v: v * f, k: x * x * (3 - 2 * x) * f}
+        }
+        return {u: u < hombro ? inicio + u * f : u > largo - hombro ? largo - (largo - u) * f
+                    : inicio + h + (u - hombro) / Math.max(largo - 2 * hombro, 1) * (largo - inicio - 2 * h),
+                v: v * f, k: f}
+    }
+
     function aPantalla(u, v) {
         return costado === "abajo" ? Qt.point(aire + u, height - v)
             : costado === "arriba" ? Qt.point(aire + u, v)
             : costado === "izquierda" ? Qt.point(v, aire + u) : Qt.point(width - v, aire + u)
     }
 
+    // Las esquinas de adentro, y lo que ocupa cada punta hasta llegar a la parte recta
+    readonly property real esquina:
+        Math.min(aspecto.radio, salto - (aspecto.forma === "curvas" ? punta : 0), largo / 2 - punta)
+    readonly property real hombro: aspecto.forma === "ola" ? salto * 1.6 : punta + esquina
+
     // El contorno, como una lista de puntos muy juntos para que se pueda deformar
     function contorno(t) {
-        const mitad = [], paso = Math.PI / 32, r = Math.min(aspecto.radio, salto - (aspecto.forma === "curvas" ? punta : 0), largo / 2 - punta)
+        const mitad = [], paso = Math.PI / 32, r = esquina
+        const mover = sigue && t < 1 ? seguir : deformar
         if (aspecto.forma === "ola") {
-            const ancho = salto * 1.6
+            const ancho = hombro
             for (let i = 0; i <= 40; i++) {
                 const s = i / 40, q = 1 - s
                 mitad.push([ancho * (3 * q * q * s * 0.55 + 3 * q * s * s * 0.45 + s * s * s), salto * (3 * q * s * s + s * s * s)])
@@ -124,9 +179,9 @@ Window {
             todos.push([desde + (hasta - desde) * i / n, salto])
         for (const [u, v] of mitad.reverse())
             todos.push([largo - u, v])
-        const puntos = todos.map(([u, v]) => { const p = deformar(u, v, t); return aPantalla(p.u, p.v) })
+        const puntos = todos.map(([u, v]) => { const p = mover(u, v, t); return aPantalla(p.u, p.v) })
         // Se cierra del otro lado del borde, donde no se ve
-        const a = deformar(0, 0, t).u, b = deformar(largo, 0, t).u
+        const a = mover(0, 0, t).u, b = mover(largo, 0, t).u
         return [aPantalla(a, -80), ...puntos, aPantalla(b, -80), aPantalla(a, -80)]
     }
 
@@ -150,6 +205,8 @@ Window {
         | (lugar.includes("izquierda") ? LayerShell.Window.AnchorLeft : 0)
         | (lugar.includes("derecha") ? LayerShell.Window.AnchorRight : 0)
     LayerShell.Window.layer: LayerShell.Window.LayerTop
+    // Con "utility" KWin no le aplica el efecto de abrir y cerrar ventanas, que la achica y la despega del borde
+    LayerShell.Window.scope: pegada ? "utility" : "menu-f12"
     LayerShell.Window.keyboardInteractivity: previa
         ? LayerShell.Window.KeyboardInteractivityNone : LayerShell.Window.KeyboardInteractivityOnDemand
     // La barra queda en el mismo lugar con o sin sombra: lo que sobra se sale por el borde
@@ -163,7 +220,7 @@ Window {
     width: lateral ? salto + aire : (pegada ? largo : grid.width + aspecto.margen * 2) + aire * 2
     height: pegada && !lateral ? salto + aire : (pegada ? largo : grid.height + aspecto.margen * 2) + aire * 2
     visible: previa  // si no, la muestra mostrar(), en menu-f12
-    onActiveChanged: if (!active && !previa) close()
+    onActiveChanged: if (!active && !previa) irse()
 
     // La sombra, recortada con la forma de la barra para que no se vea a través de ella. Se dibuja
     // más grande que la ventana para que, pegada al borde, no se corte antes de llegar a él.
@@ -270,8 +327,9 @@ Window {
         function viaje(cx, cy) {
             if (menu.t >= 1 || !menu.pegada) return {x: 0, y: 0, k: 1}
             const x = grid.x + cx + cellWidth / 2, y = grid.y + cy + cellHeight / 2
-            const p = menu.deformar((menu.lateral ? y : x) - menu.aire,
-                {abajo: menu.height - y, arriba: y, izquierda: x, derecha: menu.width - x}[menu.costado], menu.t)
+            const mover = menu.sigue ? menu.seguir : menu.deformar
+            const p = mover((menu.lateral ? y : x) - menu.aire,
+                {abajo: menu.height - y, arriba: y, izquierda: x, derecha: menu.width - x}[menu.costado], menu.t, true)
             const d = menu.aPantalla(p.u, p.v)
             return {x: d.x - x, y: d.y - y, k: Math.max(p.k, 0)}
         }
@@ -291,10 +349,11 @@ Window {
         }
         highlightMoveDuration: 0
 
-        function abrir(i) { menu.lanzador.abrir(i); menu.close() }
+        enabled: !menu.yendose
+        function abrir(i) { menu.lanzador.abrir(i); menu.irse() }
         Keys.onReturnPressed: abrir(currentIndex)
         Keys.onEnterPressed: abrir(currentIndex)
-        Keys.onEscapePressed: menu.close()
+        Keys.onEscapePressed: menu.irse()
         Keys.onPressed: event => {
             const i = event.key - Qt.Key_1
             if (i >= 0 && i < count) {
@@ -318,7 +377,7 @@ Window {
             onClicked: mouse => {
                 if (mouse.button === Qt.RightButton) {
                     menu.lanzador.configurar()
-                    menu.close()
+                    menu.irse()
                 } else {
                     grid.abrir(index)
                 }

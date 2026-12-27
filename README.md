@@ -23,7 +23,7 @@ Los cambios se guardan solos y se ven en la barra al momento.
 
 - **Accesos:** agregar, quitar y ordenar cualquier programa instalado, además de bloquear la pantalla, suspender, el menú de apagado y WhatsApp Web. Si tenés [Tapa despierta](https://github.com/agusgit-86/tapa-despierta), también se puede prender y apagar desde acá.
 - **Aspecto:** lugar en la pantalla, separación del borde, tamaño, márgenes, esquinas, borde, sombra, opacidad, degradé, colores, barra horizontal o vertical, nombres y números. Usa el color de acento del sistema, o el que elijas.
-- **Pegada al borde:** la barra puede salir del borde de la pantalla, en tres formas (recta, con curvas u ola) y con cinco animaciones: chicle, gelatina, dominó, rebote y deslizar. La velocidad se puede cambiar. Si apagaste las animaciones en KDE, aparece sin moverse.
+- **Pegada al borde:** la barra puede salir del borde de la pantalla, en tres formas (recta, con curvas u ola) y con cinco animaciones: chicle, gelatina, dominó, rebote y deslizar. Al cerrarla vuelve a meterse en el borde con la misma animación. La velocidad se puede cambiar. Si apagaste las animaciones en KDE, aparece sin moverse.
 
 ![Las tres formas: recta, con curvas y ola](docs/formas.png)
 
@@ -89,7 +89,7 @@ La configuración se guarda en `~/.config/menu-f12.json`.
 
 ## Créditos
 
-Versión 1.2. Hecho con [Claude Code](https://claude.com/claude-code) 2.1.330 (modelo Claude Opus 5.6), el asistente de programación de Anthropic. Los íconos de las imágenes son del tema Breeze de KDE (LGPL).
+Versión 1.3. Hecho con [Claude Code](https://claude.com/claude-code) 2.1.330 (modelo Claude Opus 5.6), el asistente de programación de Anthropic. Los íconos de las imágenes son del tema Breeze de KDE (LGPL).
 
 ## Licencia
 
